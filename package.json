@@ -4,12 +4,22 @@
   "private": true,
   "description": "LogiTrack - middleware platform integrating CMS, ROS and WMS for last-mile delivery",
   "author": "D.M Isakya",
-  "engines": { "node": ">=20" },
-  "workspaces": ["libs/*", "services/*", "adapters/*", "mocks/*"],
+  "engines": {
+    "node": ">=20"
+  },
+  "workspaces": [
+    "libs/*",
+    "services/*",
+    "adapters/*",
+    "mocks/*"
+  ],
   "scripts": {
     "setup": "node scripts/setup-env.mjs",
     "test": "node --test \"libs/*/test/*.test.js\" \"services/*/test/*.test.js\" \"adapters/*/test/*.test.js\" \"mocks/*/test/*.test.js\"",
     "seed": "node scripts/seed-demo.mjs",
     "smoke": "node scripts/smoke-test.mjs"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.1"
   }
 }

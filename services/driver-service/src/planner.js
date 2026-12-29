@@ -1,39 +1,29 @@
 "use strict";
 /** Assigns orders to drivers and keeps each driver's optimised route current. */
 const axios = require("axios");
-const { EVENTS, HttpError, buildEvent, businessDate, outboxEntry, requireEnv } = require("@logitrack/common");
-const { Driver, Delivery, Route, OPEN } = require("./models");
+const { EVENTS, HttpError, addEvent, businessDate, requireEnv } = require("@logitrack/common");
 
 const ros = axios.create({ baseURL: requireEnv("ROS_ADAPTER_URL"), timeout: 12000 });
-const LOCK_MS = 20_000;
+const OPEN = "status IN ('PENDING', 'PICKED_UP', 'IN_TRANSIT')";
 
 /** The available driver with the fewest open deliveries. */
-async function pickDriver() {
-  const [drivers, load] = await Promise.all([
-    Driver.find({ available: true }).sort({ createdAt: 1 }).lean(),
-    Delivery.aggregate([{ $match: { status: { $in: OPEN } } }, { $group: { _id: "$driverId", open: { $sum: 1 } } }]),
-  ]);
+async function pickDriver(db) {
+  const driver = await db.one(
+    `SELECT driver_id FROM drivers d WHERE available
+     ORDER BY (SELECT count(*) FROM deliveries WHERE driver_id = d.driver_id AND ${OPEN}), created_at LIMIT 1`);
   // 503 makes the saga wait and try again: a driver may start a shift at any moment
-  if (!drivers.length) throw new HttpError(503, "No driver is available yet", "NO_DRIVER");
-  const open = new Map(load.map((l) => [l._id, l.open]));
-  return drivers.reduce((best, d) => ((open.get(d.driverId) || 0) < (open.get(best.driverId) || 0) ? d : best));
+  if (!driver) throw new HttpError(503, "No driver is available yet", "NO_DRIVER");
+  return driver.driverId;
 }
 
-/** Only one route calculation per driver at a time, across all service instances. */
-async function withDriverLock(driverId, task) {
-  const deadline = Date.now() + 10_000;
-  let until;
-  for (;;) {
-    until = new Date(Date.now() + LOCK_MS);
-    const locked = await Driver.updateOne({ driverId, lockedUntil: { $lt: new Date() } }, { $set: { lockedUntil: until } });
-    if (locked.modifiedCount) break;
-    if (Date.now() > deadline) throw new HttpError(503, "Driver route is busy", "ROUTE_BUSY");
-    await new Promise((resolve) => setTimeout(resolve, 50 + Math.random() * 100));
-  }
+/** Lock the driver row: one route calculation per driver at a time, across all instances. */
+async function lockDriver(t, driverId) {
   try {
-    return await task();
-  } finally {
-    await Driver.updateOne({ driverId, lockedUntil: until }, { $set: { lockedUntil: new Date(0) } });
+    await t.rows("SET LOCAL lock_timeout = '10s'");
+    return await t.one("SELECT * FROM drivers WHERE driver_id = $1 FOR UPDATE", [driverId]);
+  } catch (err) {
+    if (err.code === "55P03") throw new HttpError(503, "Driver route is busy", "ROUTE_BUSY");
+    throw err;
   }
 }
 
@@ -50,73 +40,71 @@ async function optimise(vehicleId, deliveries) {
   }
 }
 
-async function saveRoute(driverId, plan) {
-  await Route.updateOne({ driverId }, {
-    $set: {
-      rosRouteId: plan.routeId, stops: plan.stops,
-      totalDistanceKm: plan.totalDistanceKm, totalEstimatedMinutes: plan.totalEstimatedMinutes,
-    },
-  }, { upsert: true });
-  if (plan.stops.length) {
-    await Delivery.bulkWrite(plan.stops.map((s) => ({
-      updateOne: { filter: { orderId: s.orderId }, update: { $set: { sequence: s.sequence, etaMinutes: s.etaMinutes } } },
-    })));
-  }
+async function saveRoute(t, driverId, plan) {
+  await t.rows(
+    `INSERT INTO routes (driver_id, ros_route_id, total_distance_km, total_estimated_minutes, stops)
+     VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (driver_id) DO UPDATE SET ros_route_id = EXCLUDED.ros_route_id, stops = EXCLUDED.stops,
+       total_distance_km = EXCLUDED.total_distance_km, total_estimated_minutes = EXCLUDED.total_estimated_minutes,
+       updated_at = now()`,
+    [driverId, plan.routeId, plan.totalDistanceKm, plan.totalEstimatedMinutes, JSON.stringify(plan.stops)]);
+  await t.rows(
+    `UPDATE deliveries d SET sequence = s.sequence, eta_minutes = s."etaMinutes"
+     FROM jsonb_to_recordset($1::jsonb) AS s("orderId" uuid, sequence int, "etaMinutes" int) WHERE d.order_id = s."orderId"`,
+    [JSON.stringify(plan.stops)]);
 }
 
-const describe = async (delivery) => {
-  const [driver, route] = await Promise.all([
-    Driver.findOne({ driverId: delivery.driverId }).lean(), Route.findOne({ driverId: delivery.driverId }).lean(),
-  ]);
-  return {
-    rosRouteId: route?.rosRouteId, driverName: driver?.name, vehicleId: driver?.vehicleId,
-    etaMinutes: delivery.etaMinutes, deliveryLocation: delivery.location,
-  };
-};
+const findAssignment = (t, orderId) => t.one(
+  `SELECT r.ros_route_id, d.name AS driver_name, d.vehicle_id, x.eta_minutes, x.location AS delivery_location
+   FROM deliveries x JOIN drivers d USING (driver_id) LEFT JOIN routes r USING (driver_id) WHERE x.order_id = $1`, [orderId]);
 
 /** Idempotent: an order that already has a delivery keeps it. */
-async function assign(order, outbox) {
-  const existing = await Delivery.findOne({ orderId: order.orderId });
-  if (existing) return describe(existing);
+async function assign(db, order) {
+  const existing = await findAssignment(db, order.orderId);
+  if (existing) return existing;
 
-  const driver = await pickDriver();
-  const delivery = await withDriverLock(driver.driverId, async () => {
-    const already = await Delivery.findOne({ orderId: order.orderId });
+  const driverId = await pickDriver(db);
+  // Route, stop order, delivery and driver notice are committed together or not at all
+  return db.tx(async (t) => {
+    const driver = await lockDriver(t, driverId);
+    const already = await findAssignment(t, order.orderId);
     if (already) return already;
-    const open = await Delivery.find({ driverId: driver.driverId, status: { $in: OPEN } }).lean();
-    const plan = await optimise(driver.vehicleId, [...open, order]);
-    const stop = plan.stops.find((s) => s.orderId === order.orderId);
 
-    // The delivery is written last: once it exists, the whole assignment is complete
-    await saveRoute(driver.driverId, plan);
+    const open = await t.rows(`SELECT order_id, address, priority FROM deliveries WHERE driver_id = $1 AND ${OPEN}`, [driverId]);
+    const plan = await optimise(driver.vehicleId, [...open, order]);
+    await saveRoute(t, driverId, plan);
+
+    const stop = plan.stops.find((s) => s.orderId === order.orderId);
+    await t.rows(
+      `INSERT INTO deliveries (order_id, driver_id, client_id, package_id, pickup_address, address, recipient_name,
+                               recipient_phone, weight, notes, priority, sequence, eta_minutes, location, manifest_date)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+      [order.orderId, driverId, order.clientId, order.packageId, order.pickupAddress, order.address, order.recipientName,
+        order.recipientPhone, order.weight, order.notes, order.priority, stop.sequence, stop.etaMinutes,
+        { lat: stop.lat, lng: stop.lng }, businessDate()]);
+
     const urgent = order.priority === "HIGH";
-    return Delivery.create({
-      ...order,
-      driverId: driver.driverId,
-      sequence: stop.sequence,
-      etaMinutes: stop.etaMinutes,
-      location: { lat: stop.lat, lng: stop.lng },
-      manifestDate: businessDate(),
-      outbox: [outboxEntry(EVENTS.ROUTE_CHANGED, {
-        driverId: driver.driverId, orderId: order.orderId, routeId: plan.routeId,
-        kind: urgent ? "HIGH_PRIORITY_DELIVERY" : "ROUTE_UPDATED",
-        message: `${urgent ? "High-priority delivery" : "New stop"} added: ${order.address} (stop ${stop.sequence})`,
-      })],
+    await addEvent(t, EVENTS.ROUTE_CHANGED, {
+      driverId, orderId: order.orderId, routeId: plan.routeId,
+      kind: urgent ? "HIGH_PRIORITY_DELIVERY" : "ROUTE_UPDATED",
+      message: `${urgent ? "High-priority delivery" : "New stop"} added: ${order.address} (stop ${stop.sequence})`,
     });
+    return findAssignment(t, order.orderId);
   });
-  outbox.flushSoon(delivery._id);
-  return describe(delivery);
 }
 
 /** Compensation. Removing something that does not exist is a success. */
-async function unassign(orderId, broker) {
-  const delivery = await Delivery.findOneAndDelete({ orderId, status: "PENDING" });
+const unassign = (db, orderId) => db.tx(async (t) => {
+  const delivery = await t.one("DELETE FROM deliveries WHERE order_id = $1 AND status = 'PENDING' RETURNING *", [orderId]);
   if (!delivery) return;
-  const { driverId } = delivery;
-  const route = await Route.findOneAndUpdate({ driverId }, { $pull: { stops: { orderId } } }, { returnDocument: "after" });
-  broker.publish(EVENTS.ROUTE_CHANGED, buildEvent(EVENTS.ROUTE_CHANGED, {
-    driverId, orderId, routeId: route?.rosRouteId, kind: "ROUTE_UPDATED", message: `Stop removed: ${delivery.address}`,
-  })).catch((err) => console.warn(`[driver-service] route notice not sent: ${err.message}`));
-}
+  const route = await t.one(
+    `UPDATE routes SET updated_at = now(), stops = coalesce(
+       (SELECT jsonb_agg(s) FROM jsonb_array_elements(stops) s WHERE s->>'orderId' <> $2), '[]')
+     WHERE driver_id = $1 RETURNING ros_route_id`, [delivery.driverId, orderId]);
+  await addEvent(t, EVENTS.ROUTE_CHANGED, {
+    driverId: delivery.driverId, orderId, routeId: route?.rosRouteId, kind: "ROUTE_UPDATED",
+    message: `Stop removed: ${delivery.address}`,
+  });
+});
 
-module.exports = { assign, unassign };
+module.exports = { assign, unassign, OPEN };

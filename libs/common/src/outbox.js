@@ -4,44 +4,60 @@ const { buildEvent } = require("./events");
 /**
  * Transactional outbox.
  *
- * Events are stored inside the same MongoDB document as the state change that
- * caused them, so both are written atomically. They are published right after
- * the write and, should that fail, by a periodic sweep. Delivery is therefore
- * at-least-once and consumers de-duplicate on eventId.
+ * Events are written to a table in the same transaction as the change that
+ * caused them, so neither can exist without the other. A relay publishes them
+ * right after the commit and also runs periodically, which covers broker
+ * outages and crashes. Delivery is at-least-once: consumers skip event ids
+ * they have already seen.
  */
-const outboxField = { type: [{ _id: false, eventId: String, routingKey: String, payload: Object }], default: [], select: false };
+const OUTBOX_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS outbox (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    routing_key text  NOT NULL,
+    payload     jsonb NOT NULL
+  );`;
 
-const outboxEntry = (routingKey, payload) => {
-  const event = buildEvent(routingKey, payload);
-  return { eventId: event.eventId, routingKey, payload: event };
-};
+/** Store an event as part of the transaction t. */
+async function addEvent(t, routingKey, payload) {
+  await t.rows("INSERT INTO outbox (routing_key, payload) VALUES ($1, $2)", [routingKey, buildEvent(routingKey, payload)]);
+}
 
-function createOutbox(Model, broker, name) {
-  async function flush(id) {
-    const doc = await Model.findById(id).select("+outbox").lean();
-    for (const entry of doc?.outbox ?? []) {
-      await broker.publish(entry.routingKey, entry.payload);
-      await Model.updateOne(
-        { _id: id }, { $pull: { outbox: { eventId: entry.eventId } } }, { timestamps: false }
-      );
+function createOutbox(db, broker, name) {
+  /** Publish one batch; the rows are deleted only if the broker confirmed all of them. */
+  const relayBatch = () => db.tx(async (t) => {
+    const batch = await t.rows("SELECT id, routing_key, payload FROM outbox ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED");
+    if (!batch.length) return 0;
+    await Promise.all(batch.map((e) => broker.publish(e.routingKey, e.payload)));
+    await t.rows("DELETE FROM outbox WHERE id = ANY($1)", [batch.map((e) => e.id)]);
+    return batch.length;
+  });
+
+  let running = null;
+  let again = false;
+  /** At most one relay per instance; a call during a run makes it look once more. */
+  function relay() {
+    if (running) {
+      again = true;
+      return running;
     }
+    running = (async () => {
+      try {
+        do {
+          again = false;
+          if (!broker.ready) return;
+          while ((await relayBatch()) === 100);
+        } while (again);
+      } finally {
+        running = null;
+      }
+    })();
+    return running;
   }
 
-  /** Publish now without making the caller wait; the sweep covers failures. */
-  function flushSoon(id) {
-    flush(id).catch((err) => console.warn(`[${name}] event publish deferred: ${err.message}`));
-  }
+  /** Publish without making the caller wait; the periodic run covers failures. */
+  const flushSoon = () => void relay().catch((err) => console.warn(`[${name}] event publishing deferred: ${err.message}`));
 
-  async function sweep() {
-    if (!broker.ready) return;
-    const stale = await Model.find({
-      "outbox.eventId": { $exists: true },
-      updatedAt: { $lt: new Date(Date.now() - 5000) },
-    }).select("_id").limit(200).lean();
-    for (const { _id } of stale) await flush(_id);
-  }
-
-  return { flush, flushSoon, sweep };
+  return { relay, flushSoon };
 }
 
 /** Run a task forever with a pause between runs, surviving errors. */
@@ -57,4 +73,4 @@ function every(ms, name, task) {
   setTimeout(tick, ms).unref();
 }
 
-module.exports = { outboxField, outboxEntry, createOutbox, every };
+module.exports = { OUTBOX_SCHEMA, addEvent, createOutbox, every };

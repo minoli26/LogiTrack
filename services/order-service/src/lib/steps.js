@@ -6,12 +6,12 @@ const { requireEnv } = require("@logitrack/common");
 const http = axios.create({ timeout: 15000 });
 
 /** Both references are derived from the order, which makes every call repeatable. */
-const cmsReference = (order) => `${order._id}-R${order.saga.run}`;
-const packageId = (order) => `PKG-${String(order._id).toUpperCase()}-R${order.saga.run}`;
+const cmsReference = (order) => `${order.id}-R${order.sagaRun}`;
+const packageId = (order) => `PKG-${order.id.toUpperCase()}-R${order.sagaRun}`;
 
 /** Inverse of packageId; returns null for anything else. */
 function parsePackageId(value) {
-  const match = /^PKG-([0-9A-F]{24})-R(\d+)$/.exec(value ?? "");
+  const match = /^PKG-([0-9A-F-]{36})-R(\d+)$/.exec(value ?? "");
   return match && { orderId: match[1].toLowerCase(), run: Number(match[2]) };
 }
 
@@ -49,19 +49,20 @@ function createSteps({ cms, wms, driver } = {
       // The driver service picks a driver and has ROS re-plan that driver's route
       async run(order) {
         const { data } = await http.post(`${driver}/assignments`, {
-          orderId: String(order._id), clientId: order.clientId, packageId: order.wmsPackageId,
+          orderId: order.id, clientId: order.clientId, packageId: order.wmsPackageId,
           address: order.deliveryAddress, pickupAddress: order.pickupAddress,
           recipientName: order.recipientName, recipientPhone: order.recipientPhone,
           weight: order.weight, notes: order.notes, priority: order.priority,
         });
-        return data;
+        const { rosRouteId, driverName, vehicleId, etaMinutes, deliveryLocation } = data;
+        return { rosRouteId, driverName, vehicleId, etaMinutes, deliveryLocation };
       },
     },
   };
 
   /** Undo in reverse order. Each call succeeds even if there is nothing to undo. */
   async function compensate(order) {
-    await http.delete(`${driver}/assignments/${order._id}`);
+    await http.delete(`${driver}/assignments/${order.id}`);
     await http.post(`${wms}/wms/packages/${packageId(order)}/cancel`, {});
     await http.post(`${cms}/cms/orders/by-reference/${cmsReference(order)}/cancel`, { reason: "Order processing failed" });
   }

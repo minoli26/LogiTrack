@@ -1,45 +1,39 @@
 "use strict";
 /** Order service: accepts orders and runs the order saga. */
-const mongoose = require("mongoose");
+const { randomUUID } = require("node:crypto");
 const Joi = require("joi");
 const {
-  Broker, EVENTS, createApp, createOutbox, every, finalize, serve, wrap, requireEnv, HttpError,
+  Broker, EVENTS, addEvent, createApp, createDb, createOutbox, every, finalize, isUuid, serve, wrap, requireEnv, HttpError,
 } = require("@logitrack/common");
-const { Order, STATUSES, ACTIVE } = require("./models/Order");
+const { SCHEMA, STATUSES, ACTIVE, createStore, statusEvent } = require("./lib/store");
 const { createSteps } = require("./lib/steps");
-const { createSaga, statusEvent, fromNow } = require("./lib/saga");
+const { createSaga } = require("./lib/saga");
 const { createReactions } = require("./lib/reactions");
 
 const NAME = "order-service";
 const PROCESS_QUEUE = "order.process";
+const db = createDb(requireEnv("DATABASE_URL"), NAME);
 const broker = new Broker(requireEnv("RABBITMQ_URL"), NAME);
-const outbox = createOutbox(Order, broker, NAME);
-const saga = createSaga({ steps: createSteps(), outbox });
+const outbox = createOutbox(db, broker, NAME);
+const store = createStore(db, outbox);
+const saga = createSaga({ store, steps: createSteps() });
 
 broker.consume({ queue: PROCESS_QUEUE, prefetch: 10, handler: ({ orderId }) => saga.process(orderId) });
 broker.consume({
   queue: "order-service.events",
   bindings: [EVENTS.PACKAGE_STATUS, EVENTS.WAREHOUSE_RAW],
-  handler: createReactions(outbox),
+  handler: createReactions(store),
 });
 
 /** Queue an order. If that fails, the scheduler below finds the stored order and queues it. */
 function enqueue(orderId) {
-  broker.sendToQueue(PROCESS_QUEUE, { orderId: String(orderId) })
+  broker.sendToQueue(PROCESS_QUEUE, { orderId })
     .catch((err) => console.warn(`[${NAME}] ${orderId}: queueing deferred: ${err.message}`));
 }
 
 /** Queue every order whose next attempt is due: retries, crashed workers, broker outages. */
 async function scheduleDueOrders() {
-  for (let i = 0; i < 500 && broker.ready; i++) {
-    const order = await Order.findOneAndUpdate(
-      { status: { $in: ACTIVE }, "saga.nextAttemptAt": { $lte: new Date() } },
-      { $set: { "saga.nextAttemptAt": fromNow(60_000) } },
-      { sort: { "saga.nextAttemptAt": 1 } }
-    );
-    if (!order) return;
-    await broker.sendToQueue(PROCESS_QUEUE, { orderId: String(order._id) });
-  }
+  if (broker.ready) (await store.takeDue()).forEach(({ id }) => enqueue(id));
 }
 
 const createSchema = Joi.object({
@@ -55,19 +49,20 @@ const createSchema = Joi.object({
   priority: Joi.string().valid("NORMAL", "HIGH").default("NORMAL"),
 });
 
-/** Orders are always looked up together with their owner. */
+/** Orders are always looked up together with their owner: [order id, client id]. */
 function ownedBy(req) {
   const clientId = req.query.clientId || req.body?.clientId;
   if (!clientId) throw new HttpError(400, "clientId is required");
-  if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, "Order not found");
-  return { _id: req.params.id, clientId: String(clientId) };
+  if (!isUuid(req.params.id)) throw new HttpError(404, "Order not found");
+  return [req.params.id, String(clientId)];
 }
 
 /** Hide saga internals; expose only what the portal needs to explain a delay. */
 function toView(order) {
-  const { saga: state, outbox: _outbox, clientRequestId: _key, __v, ...view } = order.toObject();
-  if (state?.waitingFor && ACTIVE.includes(order.status)) {
-    view.retrying = { step: state.waitingFor, attempts: state.attempts, nextAttemptAt: state.nextAttemptAt };
+  const view = Object.fromEntries(Object.entries(order)
+    .filter(([key, value]) => value !== null && !key.startsWith("saga") && key !== "clientRequestId"));
+  if (order.sagaWaitingFor && ACTIVE.includes(order.status)) {
+    view.retrying = { step: order.sagaWaitingFor, attempts: order.sagaAttempts, nextAttemptAt: order.sagaNextAttemptAt };
   }
   return view;
 }
@@ -78,22 +73,25 @@ app.post("/orders", wrap(async (req, res) => {
   const { error, value } = createSchema.validate(req.body, { stripUnknown: true });
   if (error) throw new HttpError(400, error.details[0].message);
 
-  const _id = new mongoose.Types.ObjectId();
-  let order;
-  try {
-    order = await Order.create({
-      _id, ...value,
-      saga: { nextAttemptAt: fromNow(10_000) },
-      outbox: [statusEvent({ _id, clientId: value.clientId }, "PENDING")],
-    });
-    enqueue(_id);
-    outbox.flushSoon(_id);
-  } catch (err) {
-    if (err.code !== 11000) throw err;
+  const o = { id: randomUUID(), ...value };
+  let order = await store.change(async (t) => {
+    const created = await t.one(
+      `INSERT INTO orders (id, client_id, client_request_id, pickup_address, pickup_contact, delivery_address,
+                           recipient_name, recipient_phone, weight, notes, priority, saga_next_attempt_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now() + interval '10 seconds')
+       ON CONFLICT (client_id, client_request_id) DO NOTHING RETURNING *`,
+      [o.id, o.clientId, o.clientRequestId ?? null, o.pickupAddress, o.pickupContact, o.deliveryAddress,
+        o.recipientName, o.recipientPhone, o.weight, o.notes, o.priority]);
+    if (created) await addEvent(t, ...statusEvent(created, "PENDING"));
+    return created;
+  });
+  if (order) {
+    enqueue(order.id);
+  } else {
     // The same submission was sent twice: answer with the order that already exists
-    order = await Order.findOne({ clientId: value.clientId, clientRequestId: value.clientRequestId });
+    order = await db.one("SELECT * FROM orders WHERE client_id = $1 AND client_request_id = $2", [o.clientId, o.clientRequestId]);
   }
-  res.status(202).json({ orderId: order._id, status: order.status, message: "Order accepted for processing" });
+  res.status(202).json({ orderId: order.id, status: order.status, message: "Order accepted for processing" });
 }));
 
 app.get("/orders", wrap(async (req, res) => {
@@ -101,22 +99,24 @@ app.get("/orders", wrap(async (req, res) => {
   if (!clientId) throw new HttpError(400, "clientId is required");
   const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
   const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
-  const filter = { clientId };
-  if (STATUSES.includes(req.query.status)) filter.status = req.query.status;
+  const status = STATUSES.includes(req.query.status) ? req.query.status : null;
 
-  const [orders, total, grouped] = await Promise.all([
-    Order.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit),
-    Order.countDocuments(filter),
-    Order.aggregate([{ $match: { clientId } }, { $group: { _id: "$status", count: { $sum: 1 } } }]),
+  const [orders, grouped] = await Promise.all([
+    db.rows(
+      `SELECT * FROM orders WHERE client_id = $1 AND ($2::text IS NULL OR status = $2)
+       ORDER BY created_at DESC, id LIMIT $3 OFFSET $4`, [clientId, status, limit, (page - 1) * limit]),
+    db.rows("SELECT status, count(*)::int AS count FROM orders WHERE client_id = $1 GROUP BY status", [clientId]),
   ]);
+  const counts = Object.fromEntries(grouped.map((g) => [g.status, g.count]));
+  const total = status ? counts[status] ?? 0 : grouped.reduce((sum, g) => sum + g.count, 0);
   res.json({
     orders: orders.map(toView), total, page, pages: Math.max(1, Math.ceil(total / limit)),
-    counts: Object.fromEntries(grouped.map((g) => [g._id, g.count])),
+    counts,
   });
 }));
 
 app.get("/orders/:id", wrap(async (req, res) => {
-  const order = await Order.findOne(ownedBy(req));
+  const order = await db.one("SELECT * FROM orders WHERE id = $1 AND client_id = $2", ownedBy(req));
   if (!order) throw new HttpError(404, "Order not found");
   res.json(toView(order));
 }));
@@ -124,29 +124,30 @@ app.get("/orders/:id", wrap(async (req, res) => {
 // Start again with new external references after a failed (and compensated) order
 app.post("/orders/:id/retry", wrap(async (req, res) => {
   const owner = ownedBy(req);
-  const order = await Order.findOneAndUpdate(
-    { ...owner, status: "FAILED" },
-    {
-      $set: { status: "PENDING", "saga.attempts": 0, "saga.nextAttemptAt": fromNow(10_000), "saga.lockedUntil": new Date(0) },
-      $inc: { "saga.run": 1 },
-      $unset: { failureStep: "", failureReason: "", cmsOrderId: "", wmsPackageId: "", warehouseStatus: "" },
-      $push: { outbox: statusEvent(owner, "PENDING") },
-    },
-    { returnDocument: "after" }
-  );
+  const order = await store.change(async (t) => {
+    const reset = await t.one(
+      `UPDATE orders SET status = 'PENDING', saga_run = saga_run + 1, saga_attempts = 0, saga_waiting_for = NULL,
+              saga_locked_until = to_timestamp(0), saga_next_attempt_at = now() + interval '10 seconds',
+              failure_step = NULL, failure_reason = NULL, cms_order_id = NULL, wms_package_id = NULL,
+              warehouse_status = NULL, updated_at = now()
+       WHERE id = $1 AND client_id = $2 AND status = 'FAILED' RETURNING *`, owner);
+    if (reset) await addEvent(t, ...statusEvent(reset, "PENDING"));
+    return reset;
+  });
   if (!order) throw new HttpError(409, "Only failed orders can be resubmitted");
-  enqueue(order._id);
-  outbox.flushSoon(order._id);
-  res.status(202).json({ orderId: order._id, status: order.status, message: "Order resubmitted" });
+  enqueue(order.id);
+  res.status(202).json({ orderId: order.id, status: order.status, message: "Order resubmitted" });
 }));
 
 async function main() {
-  await mongoose.connect(requireEnv("MONGO_URI"));
-  await Order.init();
+  await db.migrate(SCHEMA);
   broker.connect();
   every(2000, `${NAME} scheduler`, scheduleDueOrders);
-  every(3000, `${NAME} outbox`, outbox.sweep);
-  serve(finalize(app, NAME), process.env.PORT || 5001, NAME, () => broker.close());
+  every(3000, `${NAME} outbox`, outbox.relay);
+  serve(finalize(app, NAME), process.env.PORT || 5001, NAME, async () => {
+    await broker.close();
+    await db.close();
+  });
 }
 
 main().catch((err) => {

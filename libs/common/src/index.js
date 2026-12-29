@@ -6,4 +6,5 @@ module.exports = {
   ...require("./broker"),
   ...require("./outbox"),
   ...require("./dates"),
+  ...require("./db"),
 };

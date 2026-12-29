@@ -7,7 +7,7 @@ const jwt = require("jsonwebtoken");
 const rateLimit = require("express-rate-limit");
 const { HttpError, requireEnv, wrap } = require("@logitrack/common");
 const validate = require("../middleware/validate");
-const User = require("../models/User");
+const users = require("../users");
 const { serviceClient } = require("../lib");
 
 const JWT_SECRET = requireEnv("JWT_SECRET");
@@ -43,18 +43,13 @@ router.post("/register", validate(registerSchema), wrap(async (req, res) => {
     ? { clientId: `CLI-${randomUUID()}`, companyName }
     : { driverId: `DRV-${randomUUID()}`, vehicleId };
 
-  let user;
-  try {
-    user = await User.create({ name, email, passwordHash: await bcrypt.hash(password, 12), role, ...identity });
-  } catch (err) {
-    if (err.code === 11000) throw new HttpError(409, "Email is already registered");
-    throw err;
-  }
+  const user = await users.create({ name, email, passwordHash: await bcrypt.hash(password, 12), role, ...identity });
+  if (!user) throw new HttpError(409, "Email is already registered");
   if (role === "driver") {
     try {
       await drivers.put(`/drivers/${identity.driverId}`, { name, vehicleId });
     } catch (err) {
-      await User.deleteOne({ _id: user._id }); // no account without a driver profile
+      await users.remove(user.id); // no account without a driver profile
       throw err;
     }
   }
@@ -67,14 +62,14 @@ const loginSchema = Joi.object({
 });
 
 router.post("/login", validate(loginSchema), wrap(async (req, res) => {
-  const user = await User.findOne({ email: req.body.email }).select("+passwordHash");
+  const user = await users.findByEmail(req.body.email);
   // Compare even for unknown users so response time does not reveal who has an account
   const valid = await bcrypt.compare(req.body.password, user?.passwordHash ?? UNKNOWN_USER_HASH);
   if (!user || !valid) throw new HttpError(401, "Invalid email or password");
 
-  const claims = { role: user.role, name: user.name, clientId: user.clientId, driverId: user.driverId };
+  const claims = { role: user.role, name: user.name, clientId: user.clientId ?? undefined, driverId: user.driverId ?? undefined };
   const token = jwt.sign(claims, JWT_SECRET, {
-    subject: String(user._id), expiresIn: process.env.JWT_EXPIRES_IN || "12h", algorithm: "HS256",
+    subject: user.id, expiresIn: process.env.JWT_EXPIRES_IN || "12h", algorithm: "HS256",
   });
   res.json({ token, user: { ...claims, email: user.email, companyName: user.companyName, vehicleId: user.vehicleId } });
 }));

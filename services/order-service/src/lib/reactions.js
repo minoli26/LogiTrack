@@ -1,11 +1,9 @@
 "use strict";
 /** Keeps orders in step with what drivers and the warehouse report. */
-const { EVENTS, outboxEntry } = require("@logitrack/common");
-const { Order } = require("../models/Order");
-const { statusEvent } = require("./saga");
+const { EVENTS, addEvent } = require("@logitrack/common");
+const { statusEvent } = require("./store");
 const { parsePackageId } = require("./steps");
 
-const FINAL = ["DELIVERED", "DELIVERY_FAILED"];
 const PACKAGE_TO_ORDER = {
   PICKED_UP: "OUT_FOR_DELIVERY",
   IN_TRANSIT: "OUT_FOR_DELIVERY",
@@ -13,37 +11,33 @@ const PACKAGE_TO_ORDER = {
   FAILED: "DELIVERY_FAILED",
 };
 
-function createReactions(outbox) {
-  async function onPackageEvent(event) {
+function createReactions({ change }) {
+  const onPackageEvent = (event) => change(async (t) => {
     const status = PACKAGE_TO_ORDER[event.status];
-    if (!status) return;
-    const extra = event.reason ? { reason: event.reason } : {};
-    // "nin" also makes a repeated or late event a no-op
-    const order = await Order.findOneAndUpdate(
-      { _id: event.orderId, status: { $nin: [status, ...FINAL] } },
-      {
-        $set: { status, "saga.nextAttemptAt": null, ...(event.reason ? { failureReason: event.reason } : {}) },
-        $push: { outbox: statusEvent({ _id: event.orderId, clientId: event.clientId }, status, extra) },
-      }
-    );
-    if (order) outbox.flushSoon(order._id);
-  }
+    if (!status) return null;
+    // The condition also turns a repeated or late event into a no-op
+    const order = await t.one(
+      `UPDATE orders SET status = $2, failure_reason = $3, saga_next_attempt_at = NULL, updated_at = now()
+       WHERE id = $1 AND status NOT IN ($2, 'DELIVERED', 'DELIVERY_FAILED') RETURNING *`,
+      [event.orderId, status, event.reason ?? null]);
+    if (order) await addEvent(t, ...statusEvent(order, status, event.reason ? { reason: event.reason } : {}));
+    return order;
+  });
 
-  async function onWarehouseEvent({ eventId, packageId, status }) {
+  const onWarehouseEvent = ({ eventId, packageId, status }) => change(async (t) => {
     const reference = parsePackageId(packageId);
-    if (!reference) return;
-    const order = await Order.findOne({ _id: reference.orderId, "saga.run": reference.run });
-    if (!order || order.warehouseStatus === status || order.warehouseStatus === "LOADED") return;
-    await Order.updateOne({ _id: order._id }, {
-      $set: { warehouseStatus: status },
-      $push: {
-        outbox: outboxEntry(EVENTS.WAREHOUSE_STATUS, {
-          eventId: `${eventId}:order`, orderId: reference.orderId, clientId: order.clientId, packageId, status,
-        }),
-      },
-    });
-    outbox.flushSoon(order._id);
-  }
+    if (!reference) return null;
+    const order = await t.one(
+      `UPDATE orders SET warehouse_status = $3, updated_at = now()
+       WHERE id = $1 AND saga_run = $2 AND coalesce(warehouse_status, '') NOT IN ($3, 'LOADED') RETURNING *`,
+      [reference.orderId, reference.run, status]);
+    if (order) {
+      await addEvent(t, EVENTS.WAREHOUSE_STATUS, {
+        eventId: `${eventId}:order`, orderId: order.id, clientId: order.clientId, packageId, status,
+      });
+    }
+    return order;
+  });
 
   return (event, routingKey) =>
     routingKey === EVENTS.PACKAGE_STATUS ? onPackageEvent(event) : onWarehouseEvent(event);
