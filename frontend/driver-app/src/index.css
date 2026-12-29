@@ -1,0 +1,16 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * { box-sizing: border-box; }
+  body { @apply bg-slate-100 text-slate-800 font-sans antialiased; }
+}
+
+@layer components {
+  .btn-primary   { @apply bg-navy text-white px-5 py-4 rounded-2xl font-semibold text-base w-full active:scale-95 transition-transform disabled:opacity-50; }
+  .btn-success   { @apply bg-green-600 text-white px-5 py-4 rounded-2xl font-semibold text-base w-full active:scale-95 transition-transform disabled:opacity-50; }
+  .btn-danger    { @apply bg-red-600 text-white px-5 py-4 rounded-2xl font-semibold text-base w-full active:scale-95 transition-transform disabled:opacity-50; }
+  .input         { @apply w-full border border-slate-200 rounded-xl px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-navy/30 bg-white; }
+  .card          { @apply bg-white rounded-2xl shadow-sm border border-slate-100 p-5; }
+}
