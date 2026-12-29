@@ -24,9 +24,11 @@ test("outbox keeps events until the broker confirms them, in order", async () =>
   } };
   const sent = [];
   let confirm = false;
-  const broker = { ready: true, publish: async (_k, p) => { if (!confirm) throw new Error("down"); sent.push(p.n); } };
+  const broker = { ready: false, publish: async (_k, p) => { if (!confirm) throw new Error("down"); sent.push(p.n); } };
   const outbox = createOutbox({ tx: (fn) => fn(t) }, broker, "test");
 
+  await outbox.relay(); // not connected: must neither fail nor block later runs
+  broker.ready = true;
   await assert.rejects(outbox.relay());
   assert.equal(stored.length, 2);
   confirm = true;

@@ -40,17 +40,15 @@ function createOutbox(db, broker, name) {
       again = true;
       return running;
     }
-    running = (async () => {
-      try {
-        do {
-          again = false;
-          if (!broker.ready) return;
-          while ((await relayBatch()) === 100);
-        } while (again);
-      } finally {
-        running = null;
-      }
-    })();
+    const run = async () => {
+      do {
+        again = false;
+        if (!broker.ready) return;
+        while ((await relayBatch()) === 100);
+      } while (again);
+    };
+    // Cleared in a later step, never while run() is still being started
+    running = run().finally(() => { running = null; });
     return running;
   }
 
