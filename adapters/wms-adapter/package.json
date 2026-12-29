@@ -1,0 +1,8 @@
+{
+  "name": "wms-adapter",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/index.js",
+  "scripts": { "start": "node src/index.js" },
+  "dependencies": { "@logitrack/common": "1.0.0" }
+}
