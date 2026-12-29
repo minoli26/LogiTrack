@@ -6,26 +6,15 @@ const { EVENTS, HttpError, addEvent, businessDate, requireEnv } = require("@logi
 const ros = axios.create({ baseURL: requireEnv("ROS_ADAPTER_URL"), timeout: 12000 });
 const OPEN = "status IN ('PENDING', 'PICKED_UP', 'IN_TRANSIT')";
 
-/** The available driver with the fewest open deliveries. */
-async function pickDriver(db) {
-  const driver = await db.one(
-    `SELECT driver_id FROM drivers d WHERE available
-     ORDER BY (SELECT count(*) FROM deliveries WHERE driver_id = d.driver_id AND ${OPEN}), created_at LIMIT 1`);
-  // 503 makes the saga wait and try again: a driver may start a shift at any moment
-  if (!driver) throw new HttpError(503, "No driver is available yet", "NO_DRIVER");
-  return driver.driverId;
-}
-
-/** Lock the driver row: one route calculation per driver at a time, across all instances. */
-async function lockDriver(t, driverId) {
-  try {
-    await t.rows("SET LOCAL lock_timeout = '10s'");
-    return await t.one("SELECT * FROM drivers WHERE driver_id = $1 FOR UPDATE", [driverId]);
-  } catch (err) {
-    if (err.code === "55P03") throw new HttpError(503, "Driver route is busy", "ROUTE_BUSY");
-    throw err;
-  }
-}
+/**
+ * Choose the driver on shift with the fewest open deliveries and lock that row.
+ * Drivers locked by another assignment are skipped, so simultaneous orders are
+ * spread out and only one route per driver is calculated at a time.
+ */
+const reserveDriver = (t) => t.one(
+  `SELECT * FROM drivers d WHERE available
+   ORDER BY (SELECT count(*) FROM deliveries WHERE driver_id = d.driver_id AND ${OPEN}), created_at
+   LIMIT 1 FOR UPDATE OF d SKIP LOCKED`);
 
 async function optimise(vehicleId, deliveries) {
   try {
@@ -60,15 +49,26 @@ const findAssignment = (t, orderId) => t.one(
 
 /** Idempotent: an order that already has a delivery keeps it. */
 async function assign(db, order) {
-  const existing = await findAssignment(db, order.orderId);
-  if (existing) return existing;
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const assignment = (await findAssignment(db, order.orderId)) ?? (await tryAssign(db, order));
+    if (assignment) return assignment;
+    // 503 makes the saga wait and try again: a driver may start a shift at any moment
+    if (!(await db.one("SELECT 1 AS found FROM drivers WHERE available LIMIT 1"))) {
+      throw new HttpError(503, "No driver is available yet", "NO_DRIVER");
+    }
+    if (Date.now() > deadline) throw new HttpError(503, "All drivers are busy", "DRIVERS_BUSY");
+    await new Promise((resolve) => setTimeout(resolve, 20 + Math.random() * 60));
+  }
+}
 
-  const driverId = await pickDriver(db);
+/** Returns null if every driver is being assigned another order right now. */
+function tryAssign(db, order) {
   // Route, stop order, delivery and driver notice are committed together or not at all
   return db.tx(async (t) => {
-    const driver = await lockDriver(t, driverId);
-    const already = await findAssignment(t, order.orderId);
-    if (already) return already;
+    const driver = await reserveDriver(t);
+    if (!driver) return null;
+    const { driverId } = driver;
 
     const open = await t.rows(`SELECT order_id, address, priority FROM deliveries WHERE driver_id = $1 AND ${OPEN}`, [driverId]);
     const plan = await optimise(driver.vehicleId, [...open, order]);
