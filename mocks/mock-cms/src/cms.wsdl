@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions name="CMS"
+  targetNamespace="http://logitrack.example/cms"
+  xmlns="http://schemas.xmlsoap.org/wsdl/"
+  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+  xmlns:tns="http://logitrack.example/cms"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+
+  <types>
+    <xsd:schema targetNamespace="http://logitrack.example/cms">
+      <!-- createOrder -->
+      <xsd:element name="createOrderRequest">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="externalRef"    type="xsd:string"/>
+            <xsd:element name="clientId"       type="xsd:string"/>
+            <xsd:element name="pickupAddress"  type="xsd:string"/>
+            <xsd:element name="pickupContact"  type="xsd:string"/>
+            <xsd:element name="deliveryAddress" type="xsd:string"/>
+            <xsd:element name="recipientName"  type="xsd:string"/>
+            <xsd:element name="recipientPhone" type="xsd:string"/>
+            <xsd:element name="weight"         type="xsd:string"/>
+            <xsd:element name="notes"          type="xsd:string"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+      <xsd:element name="createOrderResponse">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="orderId" type="xsd:string"/>
+            <xsd:element name="status"  type="xsd:string"/>
+            <xsd:element name="message" type="xsd:string"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+      <!-- getOrderStatus -->
+      <xsd:element name="getOrderStatusRequest">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="orderId" type="xsd:string"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+      <xsd:element name="getOrderStatusResponse">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="orderId"   type="xsd:string"/>
+            <xsd:element name="status"    type="xsd:string"/>
+            <xsd:element name="updatedAt" type="xsd:string"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+      <!-- cancelOrder (compensating action, addressed by the caller's reference) -->
+      <xsd:element name="cancelOrderRequest">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="externalRef" type="xsd:string"/>
+            <xsd:element name="reason"      type="xsd:string"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+      <xsd:element name="cancelOrderResponse">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="externalRef" type="xsd:string"/>
+            <xsd:element name="status"      type="xsd:string"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+    </xsd:schema>
+  </types>
+
+  <message name="createOrderInput">
+    <part name="parameters" element="tns:createOrderRequest"/>
+  </message>
+  <message name="createOrderOutput">
+    <part name="parameters" element="tns:createOrderResponse"/>
+  </message>
+  <message name="getOrderStatusInput">
+    <part name="parameters" element="tns:getOrderStatusRequest"/>
+  </message>
+  <message name="getOrderStatusOutput">
+    <part name="parameters" element="tns:getOrderStatusResponse"/>
+  </message>
+  <message name="cancelOrderInput">
+    <part name="parameters" element="tns:cancelOrderRequest"/>
+  </message>
+  <message name="cancelOrderOutput">
+    <part name="parameters" element="tns:cancelOrderResponse"/>
+  </message>
+
+  <portType name="CMSPortType">
+    <operation name="createOrder">
+      <input  message="tns:createOrderInput"/>
+      <output message="tns:createOrderOutput"/>
+    </operation>
+    <operation name="getOrderStatus">
+      <input  message="tns:getOrderStatusInput"/>
+      <output message="tns:getOrderStatusOutput"/>
+    </operation>
+    <operation name="cancelOrder">
+      <input  message="tns:cancelOrderInput"/>
+      <output message="tns:cancelOrderOutput"/>
+    </operation>
+  </portType>
+
+  <binding name="CMSBinding" type="tns:CMSPortType">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="createOrder">
+      <soap:operation soapAction="createOrder"/>
+      <input><soap:body use="literal"/></input>
+      <output><soap:body use="literal"/></output>
+    </operation>
+    <operation name="getOrderStatus">
+      <soap:operation soapAction="getOrderStatus"/>
+      <input><soap:body use="literal"/></input>
+      <output><soap:body use="literal"/></output>
+    </operation>
+    <operation name="cancelOrder">
+      <soap:operation soapAction="cancelOrder"/>
+      <input><soap:body use="literal"/></input>
+      <output><soap:body use="literal"/></output>
+    </operation>
+  </binding>
+
+  <service name="CMSService">
+    <port name="CMSPort" binding="tns:CMSBinding">
+      <soap:address location="http://mock-cms:8001/cms"/>
+    </port>
+  </service>
+</definitions>
