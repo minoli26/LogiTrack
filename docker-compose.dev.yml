@@ -1,0 +1,7 @@
+# Exposes the backend on the local machine so the Vite dev servers can reach it:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+services:
+  api-gateway:
+    ports: ["127.0.0.1:4000:4000"]
+  notification-service:
+    ports: ["127.0.0.1:5002:5002"]

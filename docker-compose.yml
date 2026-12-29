@@ -1,0 +1,230 @@
+name: logitrack
+
+# Settings shared by every Node.js container
+x-node: &node
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-health: &health
+  interval: 10s
+  timeout: 5s
+  retries: 6
+  start_period: 20s
+
+x-infra: &needs-broker
+  rabbitmq: { condition: service_healthy }
+
+x-data: &needs-data
+  rabbitmq: { condition: service_healthy }
+  postgres: { condition: service_healthy }
+
+x-origins: &origins "https://localhost:3443,https://localhost:3444"
+
+networks:
+  edge:      # browsers -> nginx -> gateway / notifications
+  platform:  # internal services, broker, database
+  partners:  # adapters <-> external systems (CMS, ROS, WMS)
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
+  certs:
+
+services:
+  # ── Infrastructure ────────────────────────────────────────────
+  certs:
+    build: ./docker/certs
+    volumes: ["certs:/certs"]
+    network_mode: none
+
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    hostname: rabbitmq # keeps the data directory stable across restarts
+    restart: unless-stopped
+    ports: ["127.0.0.1:15672:15672"]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?run npm run setup first}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+    volumes: ["rabbitmq-data:/var/lib/rabbitmq"]
+    networks: [platform]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      timeout: 10s
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=300"] # leaves room for scaled services
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?}
+      ORDERS_DB_PASSWORD: ${ORDERS_DB_PASSWORD:?}
+      DRIVERS_DB_PASSWORD: ${DRIVERS_DB_PASSWORD:?}
+      TRACKING_DB_PASSWORD: ${TRACKING_DB_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    networks: [platform]
+    healthcheck:
+      <<: *health
+      # Over TCP: the temporary server used during initialisation only has a local socket
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+
+  # ── Mocked external systems ───────────────────────────────────
+  mock-cms:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: mocks/mock-cms } }
+    environment:
+      CMS_USERNAME: ${CMS_USERNAME:?}
+      CMS_PASSWORD: ${CMS_PASSWORD:?}
+    networks: [partners]
+
+  mock-ros:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: mocks/mock-ros } }
+    environment:
+      ROS_API_KEY: ${ROS_API_KEY:?}
+      TLS_CERT: /certs/ros.crt
+      TLS_KEY: /certs/ros.key
+    volumes: ["certs:/certs:ro"]
+    depends_on:
+      certs: { condition: service_completed_successfully }
+    networks: [partners]
+
+  mock-wms:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: mocks/mock-wms } }
+    environment:
+      WMS_TOKEN: ${WMS_TOKEN:?}
+    networks: [partners]
+
+  # ── Adapters ──────────────────────────────────────────────────
+  cms-adapter:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: adapters/cms-adapter } }
+    environment:
+      CMS_URL: http://mock-cms:8001/cms
+      CMS_USERNAME: ${CMS_USERNAME:?}
+      CMS_PASSWORD: ${CMS_PASSWORD:?}
+    networks: [platform, partners]
+    healthcheck: { <<: *health, test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9001/health"] }
+
+  ros-adapter:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: adapters/ros-adapter } }
+    environment:
+      ROS_BASE_URL: https://mock-ros:8002
+      ROS_API_KEY: ${ROS_API_KEY:?}
+      NODE_EXTRA_CA_CERTS: /certs/ca.crt
+    volumes: ["certs:/certs:ro"]
+    depends_on:
+      certs: { condition: service_completed_successfully }
+    networks: [platform, partners]
+    healthcheck: { <<: *health, test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9002/health"] }
+
+  wms-adapter:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: adapters/wms-adapter } }
+    environment:
+      WMS_HOST: mock-wms
+      WMS_PORT: 8003
+      WMS_TOKEN: ${WMS_TOKEN:?}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+    depends_on: *needs-broker
+    networks: [platform, partners]
+    healthcheck: { <<: *health, test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9003/health"] }
+
+  # ── Core services ─────────────────────────────────────────────
+  order-service:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: services/order-service } }
+    environment:
+      DATABASE_URL: postgresql://orders:${ORDERS_DB_PASSWORD}@postgres:5432/orders
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      CMS_ADAPTER_URL: http://cms-adapter:9001
+      WMS_ADAPTER_URL: http://wms-adapter:9003
+      DRIVER_SERVICE_URL: http://driver-service:5003
+      SAGA_MAX_ATTEMPTS: ${SAGA_MAX_ATTEMPTS:-30}
+      SAGA_RETRY_BASE_MS: ${SAGA_RETRY_BASE_MS:-5000}
+      SAGA_RETRY_MAX_MS: ${SAGA_RETRY_MAX_MS:-60000}
+    depends_on: *needs-data
+    networks: [platform]
+    healthcheck: { <<: *health, test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5001/health"] }
+
+  driver-service:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: services/driver-service } }
+    environment:
+      DATABASE_URL: postgresql://drivers:${DRIVERS_DB_PASSWORD}@postgres:5432/drivers
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      ROS_ADAPTER_URL: http://ros-adapter:9002
+      BUSINESS_TIMEZONE: ${BUSINESS_TIMEZONE:-Asia/Colombo}
+    depends_on: *needs-data
+    networks: [platform]
+    healthcheck: { <<: *health, test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5003/health"] }
+
+  tracking-service:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: services/tracking-service } }
+    environment:
+      DATABASE_URL: postgresql://tracking:${TRACKING_DB_PASSWORD}@postgres:5432/tracking
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+    depends_on: *needs-data
+    networks: [platform]
+    healthcheck: { <<: *health, test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5004/health"] }
+
+  notification-service:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: services/notification-service } }
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      JWT_SECRET: ${JWT_SECRET:?}
+      ALLOWED_ORIGINS: *origins
+    depends_on: *needs-broker
+    networks: [platform, edge]
+    healthcheck: { <<: *health, test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5002/health"] }
+
+  api-gateway:
+    <<: *node
+    build: { context: ., dockerfile: docker/node-service.Dockerfile, args: { SERVICE_PATH: services/api-gateway } }
+    environment:
+      DATABASE_URL: postgresql://auth:${AUTH_DB_PASSWORD}@postgres:5432/auth
+      JWT_SECRET: ${JWT_SECRET:?}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
+      DRIVER_INVITE_CODE: ${DRIVER_INVITE_CODE:?}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-900}
+      ALLOWED_ORIGINS: *origins
+      ORDER_SERVICE_URL: http://order-service:5001
+      DRIVER_SERVICE_URL: http://driver-service:5003
+      TRACKING_SERVICE_URL: http://tracking-service:5004
+    depends_on: *needs-data
+    networks: [platform, edge]
+    healthcheck: { <<: *health, test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/health"] }
+
+  # ── Web applications ──────────────────────────────────────────
+  client-portal:
+    build: { context: ./frontend, args: { APP: client-portal } }
+    restart: unless-stopped
+    ports: ["3000:80", "3443:443"]
+    environment: { PUBLIC_HTTPS_PORT: 3443 }
+    volumes: ["certs:/certs:ro"]
+    depends_on:
+      certs: { condition: service_completed_successfully }
+      api-gateway: { condition: service_healthy }
+      notification-service: { condition: service_healthy }
+    networks: [edge]
+
+  driver-app:
+    build: { context: ./frontend, args: { APP: driver-app } }
+    restart: unless-stopped
+    ports: ["3001:80", "3444:443"]
+    environment: { PUBLIC_HTTPS_PORT: 3444 }
+    volumes: ["certs:/certs:ro"]
+    depends_on:
+      certs: { condition: service_completed_successfully }
+      api-gateway: { condition: service_healthy }
+      notification-service: { condition: service_healthy }
+    networks: [edge]

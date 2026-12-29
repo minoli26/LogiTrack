@@ -5,7 +5,7 @@
   "description": "LogiTrack - middleware platform integrating CMS, ROS and WMS for last-mile delivery",
   "author": "D.M Isakya",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "workspaces": [
     "libs/*",
