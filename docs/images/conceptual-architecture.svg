@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 690" width="940" height="690" font-family="Segoe UI, Arial, sans-serif" role="img" aria-label="Conceptual architecture of LogiTrack"><title>Conceptual architecture of LogiTrack</title><defs><marker id="n" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1E3A5F"/></marker><marker id="ns" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10z" fill="#1E3A5F"/></marker><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#B45309"/></marker><marker id="as" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10z" fill="#B45309"/></marker><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#15803D"/></marker><marker id="gs" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M10 0L0 5L10 10z" fill="#15803D"/></marker></defs><rect width="100%" height="100%" fill="#fff"/>
+<rect x="40" y="50" width="330" height="50" rx="6" fill="#EFF6FF" stroke="#1E3A5F" stroke-width="1.5"/>
+<text x="205.0" y="80.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Client portal</text>
+<rect x="400" y="50" width="330" height="50" rx="6" fill="#EFF6FF" stroke="#1E3A5F" stroke-width="1.5"/>
+<text x="565.0" y="80.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Driver app</text>
+<rect x="40" y="150" width="690" height="54" rx="6" fill="#E0E7FF" stroke="#1E3A5F" stroke-width="1.5"/>
+<text x="385.0" y="174.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Entry point</text>
+<text x="385.0" y="191.0" font-size="12" fill="#475569" text-anchor="middle">authentication, validation, routing</text>
+<polyline points="205,100 205,150" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<polyline points="565,100 565,150" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<rect x="40" y="254" width="280" height="70" rx="6" fill="#fff" stroke="#1E3A5F" stroke-width="1.5"/>
+<text x="180.0" y="286.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Order processing</text>
+<text x="180.0" y="303.0" font-size="12" fill="#475569" text-anchor="middle">process manager (saga)</text>
+<rect x="350" y="254" width="200" height="70" rx="6" fill="#fff" stroke="#1E3A5F" stroke-width="1.5"/>
+<text x="450.0" y="286.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Delivery</text>
+<text x="450.0" y="303.0" font-size="12" fill="#475569" text-anchor="middle">drivers, routes, proof</text>
+<rect x="580" y="254" width="150" height="70" rx="6" fill="#fff" stroke="#1E3A5F" stroke-width="1.5"/>
+<text x="655.0" y="286.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Tracking</text>
+<text x="655.0" y="303.0" font-size="12" fill="#475569" text-anchor="middle">order history</text>
+<rect x="760" y="254" width="150" height="70" rx="6" fill="#fff" stroke="#1E3A5F" stroke-width="1.5"/>
+<text x="835.0" y="286.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Notifications</text>
+<text x="835.0" y="303.0" font-size="12" fill="#475569" text-anchor="middle">real-time push</text>
+<polyline points="180,204 180,254" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<polyline points="450,204 450,254" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<polyline points="655,204 655,254" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<polyline points="835,254 835,22 565,22 565,50" fill="none" stroke="#15803D" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#g)"/>
+<polyline points="565,22 205,22 205,50" fill="none" stroke="#15803D" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#g)"/>
+<rect x="838" y="118" width="85.76" height="17" fill="#fff"/>
+<text x="842" y="130" font-size="12" fill="#15803D" text-anchor="start">live updates</text>
+<rect x="390" y="390" width="520" height="46" rx="6" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+<text x="650.0" y="410.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Asynchronous message backbone</text>
+<text x="650.0" y="427.0" font-size="12" fill="#475569" text-anchor="middle">events, publish and subscribe</text>
+<polyline points="280,324 280,413 390,413" fill="none" stroke="#B45309" stroke-width="1.6" marker-end="url(#a)" marker-start="url(#as)"/>
+<polyline points="480,324 480,390" fill="none" stroke="#B45309" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="655,390 655,324" fill="none" stroke="#B45309" stroke-width="1.6" marker-end="url(#a)"/>
+<polyline points="835,390 835,324" fill="none" stroke="#B45309" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="40" y="500" width="870" height="54" rx="6" fill="#DCFCE7" stroke="#15803D" stroke-width="1.5"/>
+<text x="475.0" y="524.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">Integration layer</text>
+<text x="475.0" y="541.0" font-size="12" fill="#475569" text-anchor="middle">protocol and data format translation, one adapter per partner</text>
+<polyline points="110,324 110,500" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<polyline points="368,324 368,500" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<polyline points="780,500 780,436" fill="none" stroke="#B45309" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="80.08" y="453" width="59.84" height="17" fill="#fff"/>
+<text x="110" y="465" font-size="12" fill="#1E3A5F" text-anchor="middle">requests</text>
+<rect x="40" y="596" width="260" height="50" rx="6" fill="#F8FAFC" stroke="#475569" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="170.0" y="618.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">CMS</text>
+<text x="170.0" y="635.0" font-size="12" fill="#475569" text-anchor="middle">SOAP / XML</text>
+<polyline points="170,554 170,596" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<rect x="345" y="596" width="260" height="50" rx="6" fill="#F8FAFC" stroke="#475569" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="475.0" y="618.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">ROS</text>
+<text x="475.0" y="635.0" font-size="12" fill="#475569" text-anchor="middle">REST / JSON</text>
+<polyline points="475,554 475,596" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<rect x="650" y="596" width="260" height="50" rx="6" fill="#F8FAFC" stroke="#475569" stroke-width="1.5" stroke-dasharray="5 3"/>
+<text x="780.0" y="618.0" font-size="14" fill="#0F172A" text-anchor="middle" font-weight="600">WMS</text>
+<text x="780.0" y="635.0" font-size="12" fill="#475569" text-anchor="middle">proprietary TCP messages</text>
+<polyline points="780,554 780,596" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)" marker-start="url(#ns)"/>
+<polyline points="40,674 74,674" fill="none" stroke="#1E3A5F" stroke-width="1.6" marker-end="url(#n)"/>
+<text x="82" y="678" font-size="12" fill="#475569" text-anchor="start">request</text>
+<polyline points="146.9,674 180.9,674" fill="none" stroke="#B45309" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="188.9" y="678" font-size="12" fill="#475569" text-anchor="start">event</text>
+<polyline points="240.4,674 274.4,674" fill="none" stroke="#15803D" stroke-width="1.6" stroke-dasharray="6 4" marker-end="url(#g)"/>
+<text x="282.4" y="678" font-size="12" fill="#475569" text-anchor="start">push to the apps</text>
+</svg>
